@@ -78,17 +78,12 @@ jobs:
             -schema-location ".schemas/openshift/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           )
-          # Kustomize projects: render each overlay. Otherwise validate raw files.
-          if compgen -G "overlays/*/kustomization.yaml" > /dev/null; then
-            set -o pipefail
-            for dir in overlays/*/; do
-              echo "::group::$dir"
-              kubectl kustomize "$dir" | kubeconform "${args[@]}"
-              echo "::endgroup::"
-            done
-          else
-            kubeconform "${args[@]}" "$MANIFEST_DIR"
-          fi
+          set -o pipefail
+          for dir in manifests/overlays/*/; do
+            echo "::group::$dir"
+            kubectl kustomize "$dir" | kubeconform "${args[@]}"
+            echo "::endgroup::"
+          done
 
   yamllint:
     runs-on: ubuntu-latest
