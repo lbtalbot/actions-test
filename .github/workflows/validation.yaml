@@ -3,6 +3,7 @@ name: Validate OpenShift manifests
 on:
   pull_request:
   push:
+    branches: [main]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -12,8 +13,8 @@ permissions:
   contents: read
 
 env:
-  OPENSHIFT_VERSION: "4.18"     # match your cluster
-  KUBERNETES_VERSION: "1.31.0"  # OCP 4.N ships Kubernetes 1.(N+13)
+  OPENSHIFT_VERSION: "4.20"     # match your cluster
+  KUBERNETES_VERSION: "1.33.0"  # OCP 4.N ships Kubernetes 1.(N+13)
   KUBECONFORM_VERSION: "v0.8.0"
   MANIFEST_DIR: manifests
 
@@ -78,9 +79,9 @@ jobs:
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           )
           # Kustomize projects: render each overlay. Otherwise validate raw files.
-          if compgen -G "manifests/overlays/*/kustomization.yaml" > /dev/null; then
+          if compgen -G "overlays/*/kustomization.yaml" > /dev/null; then
             set -o pipefail
-            for dir in manifests/overlays/*/; do
+            for dir in overlays/*/; do
               echo "::group::$dir"
               kubectl kustomize "$dir" | kubeconform "${args[@]}"
               echo "::endgroup::"
@@ -88,3 +89,12 @@ jobs:
           else
             kubeconform "${args[@]}" "$MANIFEST_DIR"
           fi
+
+  yamllint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint YAML
+        run: |
+          yamllint --strict -d '{extends: relaxed, rules: {line-length: disable, truthy: {check-keys: false}}}' "$MANIFEST_DIR"
