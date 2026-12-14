@@ -1,0 +1,86 @@
+name: Validate OpenShift manifests
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+env:
+  OPENSHIFT_VERSION: "4.18"     # match your cluster
+  KUBERNETES_VERSION: "1.31.0"  # OCP 4.N ships Kubernetes 1.(N+13)
+  KUBECONFORM_VERSION: "v0.8.0"
+  MANIFEST_DIR: manifests
+
+jobs:
+  kubeconform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kubeconform
+        run: |
+          cd "$RUNNER_TEMP"
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          curl -sSfLO "$base/kubeconform-linux-amd64.tar.gz"
+          curl -sSfLO "$base/CHECKSUMS"
+          sha256sum --check --ignore-missing CHECKSUMS
+          tar -xzf kubeconform-linux-amd64.tar.gz kubeconform
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Resolve cache keys
+        id: keys
+        run: |
+          sha=$(git ls-remote https://github.com/openshift/api "refs/heads/release-${OPENSHIFT_VERSION}" | cut -f1)
+          test -n "$sha" || { echo "::error::No openshift/api branch for ${OPENSHIFT_VERSION}"; exit 1; }
+          echo "api-sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # Rebuilt only when openshift/api or the generator script changes
+      - name: Cache OpenShift schemas
+        id: openshift-cache
+        uses: actions/cache@v6
+        with:
+          path: .schemas/openshift
+          key: openshift-schemas-${{ steps.keys.outputs.api-sha }}-${{ hashFiles('scripts/openshift_schemas.py') }}
+
+      # Core Kubernetes and CRD schemas downloaded by kubeconform; refreshed weekly
+      - name: Cache downloaded schemas
+        uses: actions/cache@v6
+        with:
+          path: .schemas/http
+          key: kubeconform-http-${{ env.KUBERNETES_VERSION }}-${{ steps.keys.outputs.week }}
+
+      - name: Generate OpenShift schemas
+        if: steps.openshift-cache.outputs.cache-hit != 'true'
+        env:
+          API_SHA: ${{ steps.keys.outputs.api-sha }}
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/openapi.json" \
+            "https://raw.githubusercontent.com/openshift/api/${API_SHA}/openapi/openapi.json"
+          python3 scripts/openshift_schemas.py "$RUNNER_TEMP/openapi.json" .schemas/openshift
+
+      - name: Validate
+        run: |
+          mkdir -p .schemas/http  # kubeconform requires the directory to exist
+          # Lookup order: core Kubernetes, OpenShift, then community CRDs
+          args=(
+            -strict -summary -output pretty
+            -cache .schemas/http
+            -kubernetes-version "$KUBERNETES_VERSION"
+            -schema-location default
+            -schema-location ".schemas/openshift/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+          )
+          # Kustomize projects: render each overlay. Otherwise validate raw files.
+          if compgen -G "manifests/overlays/*/kustomization.yaml" > /dev/null; then
+            set -o pipefail
+            for dir in manifests/overlays/*/; do
+              echo "::group::$dir"
+              kubectl kustomize "$dir" | kubeconform "${args[@]}"
+              echo "::endgroup::"
+            done
+          else
+            kubeconform "${args[@]}" "$MANIFEST_DIR"
+          fi
