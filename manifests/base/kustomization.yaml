@@ -1,6 +1,7 @@
 resources:
 - deployment.yaml
 - service.yaml
+- openshift.yaml
 configMapGenerator:
 - name: ldap-configmap
   files:
